@@ -916,10 +916,16 @@
 <!-- トーストコンテナ -->
 <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-<script>
-(() => {
-  "use strict";
+<script type="module">
+  // 【追加】Supabaseライブラリのインポートと初期化
+  import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
+  const SUPABASE_URL = 'https://lkgdjwspinmencitdefc.supabase.co'; // 例: 'https://xxxx.supabase.co'
+  const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_F64MN1_se65RmeRODpOkiw_3fWZT9P4'; // 例: 'sb_publishable_...'
+
+  const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+
+  // （ここから下が従来のコード）
   let PROBLEMS_MASTER = [];
   let UNITS = [];
 
@@ -972,115 +978,89 @@
     return `${bookId}:${problemId}`;
   }
 
-  function openDatabase() {
-    return new Promise((resolve, reject) => {
-      if (!window.indexedDB) {
-        reject(new Error("このブラウザはIndexedDBに対応していません。"));
-        return;
+  // IndexedDBの代わりにSupabaseから全進捗を読み込む
+  async function loadAllProgress() {
+    try {
+      const { data, error } = await supabase
+        .from('progress')
+        .select('*');
+
+      if (error) throw error;
+
+      progressMap.clear();
+      if (data) {
+        for (const item of data) {
+          const bId = item.book_id || DEFAULT_BOOK_ID;
+          const key = makeProgressKey(bId, item.problem_id);
+          progressMap.set(key, {
+            key,
+            bookId: bId,
+            problemId: item.problem_id,
+            rating: item.rating,
+            memo: item.memo || '',
+            updatedAt: item.updated_at
+          });
+        }
       }
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = (e) => {
-        const database = e.target.result;
-        if (!database.objectStoreNames.contains(STORE_NAME)) {
-          database.createObjectStore(STORE_NAME, { keyPath: "key" });
-        }
-        if (!database.objectStoreNames.contains(BOOKS_STORE_NAME)) {
-          database.createObjectStore(BOOKS_STORE_NAME, { keyPath: "bookId" });
-        }
-      };
-      req.onsuccess = (e) => {
-        db = e.target.result;
-        resolve(db);
-      };
-      req.onerror = (e) => reject(e.target.error);
-    });
+    } catch (err) {
+      console.error("Supabase読み込みエラー:", err);
+      showToast("クラウドからの進捗読み込みに失敗しました");
+    }
   }
 
-  function loadSavedBooks() {
-    return new Promise((resolve) => {
-      if (!db || !db.objectStoreNames.contains(BOOKS_STORE_NAME)) return resolve();
-      const tx = db.transaction(BOOKS_STORE_NAME, "readonly");
-      const store = tx.objectStore(BOOKS_STORE_NAME);
-      const req = store.getAll();
-      req.onsuccess = () => {
-        for (const book of req.result) {
-          if (book && book.bookId && Array.isArray(book.problems) && Array.isArray(book.units)) {
-            booksCatalog.set(book.bookId, book);
-          }
-        }
-        resolve();
-      };
-      req.onerror = () => resolve();
-    });
-  }
+  // 1件の評価・メモをSupabaseに保存 / 削除
+  async function saveProgressRecord(problemId, rating, memo) {
+    const cleanRating = Number(rating) || 0;
+    const cleanMemo = String(memo || "").trim();
+    const key = makeProgressKey(currentBookId, problemId);
 
-  function saveBookToDB(bookData) {
-    return new Promise((resolve, reject) => {
-      booksCatalog.set(bookData.bookId, bookData);
-      if (!db || !db.objectStoreNames.contains(BOOKS_STORE_NAME)) return resolve();
-      const tx = db.transaction(BOOKS_STORE_NAME, "readwrite");
-      tx.objectStore(BOOKS_STORE_NAME).put(bookData);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  }
-
-  function loadAllProgress() {
-    return new Promise((resolve, reject) => {
-      if (!db) return resolve();
-      const tx = db.transaction(STORE_NAME, "readonly");
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.getAll();
-      req.onsuccess = () => {
-        progressMap.clear();
-        for (const item of req.result) {
-          if (item && typeof item.problemId === "number") {
-            const bId = item.bookId || DEFAULT_BOOK_ID;
-            const key = item.key || makeProgressKey(bId, item.problemId);
-            progressMap.set(key, { ...item, key, bookId: bId });
-          }
-        }
-        resolve();
-      };
-      req.onerror = () => reject(req.error);
-    });
-  }
-
-  function saveProgressRecord(problemId, rating, memo) {
-    return new Promise((resolve, reject) => {
-      const cleanRating = Number(rating) || 0;
-      const cleanMemo = String(memo || "");
-      const key = makeProgressKey(currentBookId, problemId);
-
-      if (cleanRating === 0 && cleanMemo.trim() === "") {
+    try {
+      if (cleanRating === 0 && cleanMemo === "") {
         progressMap.delete(key);
-        if (!db) return resolve();
-        const tx = db.transaction(STORE_NAME, "readwrite");
-        const store = tx.objectStore(STORE_NAME);
-        store.delete(key);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        const { error } = await supabase
+          .from('progress')
+          .delete()
+          .match({ book_id: currentBookId, problem_id: problemId });
+
+        if (error) throw error;
+        return null;
       } else {
         const record = {
+          book_id: currentBookId,
+          problem_id: problemId,
+          rating: cleanRating,
+          memo: cleanMemo,
+          updated_at: new Date().toISOString()
+        };
+
+        const { data, error } = await supabase
+          .from('progress')
+          .upsert(record, { onConflict: 'book_id,problem_id' })
+          .select()
+          .single();
+
+        if (error) throw error;
+
+        const saved = {
           key,
           bookId: currentBookId,
           problemId,
           rating: cleanRating,
           memo: cleanMemo,
-          updatedAt: new Date().toISOString()
+          updatedAt: data ? data.updated_at : record.updated_at
         };
-        progressMap.set(key, record);
-        if (!db) return resolve(record);
-        const tx = db.transaction(STORE_NAME, "readwrite");
-        tx.objectStore(STORE_NAME).put(record);
-        tx.oncomplete = () => resolve(record);
-        tx.onerror = () => reject(tx.error);
+        progressMap.set(key, saved);
+        return saved;
       }
-    });
+    } catch (err) {
+      console.error("Supabase保存エラー:", err);
+      showToast("保存に失敗しました");
+    }
   }
 
-  function clearCurrentBookProgressDB() {
-    return new Promise((resolve, reject) => {
+  // 現在の問題集の進捗をSupabase上で全削除
+  async function clearCurrentBookProgressDB() {
+    try {
       const keysToDelete = [];
       for (const [key, rec] of progressMap.entries()) {
         if ((rec.bookId || DEFAULT_BOOK_ID) === currentBookId) {
@@ -1090,17 +1070,18 @@
       for (const key of keysToDelete) {
         progressMap.delete(key);
       }
-      if (!db) return resolve();
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
-      for (const key of keysToDelete) {
-        store.delete(key);
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  }
 
+      const { error } = await supabase
+        .from('progress')
+        .delete()
+        .eq('book_id', currentBookId);
+
+      if (error) throw error;
+    } catch (err) {
+      console.error("Supabase全消去エラー:", err);
+      showToast("データの消去に失敗しました");
+    }
+  }
   function getProgress(problemId) {
     return progressMap.get(makeProgressKey(currentBookId, problemId));
   }
@@ -1838,12 +1819,11 @@
   async function init() {
     bindEvents();
     try {
-      await openDatabase();
-      await loadSavedBooks();
+      // IndexedDBの代わりにSupabaseから直接読み込む
       await loadAllProgress();
     } catch (err) {
-      console.error("IndexedDB初期化エラー:", err);
-      showToast("ローカルDBの初期化に一部制限があります");
+      console.error("初期化エラー:", err);
+      showToast("データの初期読込に失敗しました");
     }
 
     for (const candidateFile of ["math1-v4.json", "math1.json"]) {
