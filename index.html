@@ -1816,7 +1816,7 @@
     bindEvents();
     await loadAllProgress();
 
-    for (const candidateFile of ["math1-v4.json", "math1.json"]) {
+    for (const candidateFile of ["math1.json", "mathA.json"]) {
       try {
         const res = await fetch(candidateFile);
         if (res.ok) {
@@ -1839,7 +1839,7 @@
     } else {
       renderBookSelector();
       refreshUI();
-      showToast("「問題集追加(JSON)」から math1-v4.json を読み込んでください");
+      showToast("「問題集追加(JSON)」から math1.json を読み込んでください");
     }
   }
 
