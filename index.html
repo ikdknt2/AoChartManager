@@ -782,7 +782,7 @@
       </div>
       <div>
         <div class="brand-title">青チャート 数学I 進捗トラッカー</div>
-        <div class="brand-sub">全194例題 完全収録・ローカルIndexedDB自動保存</div>
+        <div class="brand-sub">全194例題 完全収録・クラウドSupabase自動同期</div>
       </div>
     </div>
 
@@ -903,7 +903,7 @@
   <div class="modal-box">
     <div class="modal-title" id="clear-modal-title">進捗データの全消去（確認）</div>
     <p class="modal-desc" id="clear-modal-desc">
-      ブラウザに保存されているすべての達成度（★1〜★5）とメモが完全に削除されます。この操作は取り消せません。<br>
+      クラウドに保存されているすべての達成度（★1〜★5）とメモが完全に削除されます。この操作は取り消せません。<br>
       続行する場合は下のボタンを押してください。
     </p>
     <div class="modal-actions">
@@ -917,29 +917,19 @@
 <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
 <script type="module">
-  // 【追加】Supabaseライブラリのインポートと初期化
-  import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+  import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 
-  const SUPABASE_URL = 'https://lkgdjwspinmencitdefc.supabase.co'; // 例: 'https://xxxx.supabase.co'
-  const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_F64MN1_se65RmeRODpOkiw_3fWZT9P4'; // 例: 'sb_publishable_...'
+  const SUPABASE_URL = 'https://lkgdjwspinmencitdefc.supabase.co'.trim();
+  const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_F64MN1_se65RmeRODpOkiw_3fWZT9P4'.trim();
 
   const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 
-  // （ここから下が従来のコード）
   let PROBLEMS_MASTER = [];
   let UNITS = [];
 
-  const DEFAULT_BOOK_FILE = "math1-v4.json";
   const DEFAULT_BOOK_ID = "aochart_math1";
   let currentBookId = DEFAULT_BOOK_ID;
   let booksCatalog = new Map();
-
-  const DB_NAME = "AoChartProgress_v2";
-  const DB_VERSION = 2;
-  const STORE_NAME = "progress";
-  const BOOKS_STORE_NAME = "books";
-
-  let db = null;
   const progressMap = new Map();
 
   const state = {
@@ -978,7 +968,6 @@
     return `${bookId}:${problemId}`;
   }
 
-  // IndexedDBの代わりにSupabaseから全進捗を読み込む
   async function loadAllProgress() {
     try {
       const { data, error } = await supabase
@@ -1004,11 +993,10 @@
       }
     } catch (err) {
       console.error("Supabase読み込みエラー:", err);
-      showToast("クラウドからの進捗読み込みに失敗しました");
+      showToast(`読込エラー: ${err.message || "通信に失敗しました"}`);
     }
   }
 
-  // 1件の評価・メモをSupabaseに保存 / 削除
   async function saveProgressRecord(problemId, rating, memo) {
     const cleanRating = Number(rating) || 0;
     const cleanMemo = String(memo || "").trim();
@@ -1054,11 +1042,18 @@
       }
     } catch (err) {
       console.error("Supabase保存エラー:", err);
-      showToast("保存に失敗しました");
+      showToast(`保存エラー: ${err.message || "保存に失敗しました"}`);
     }
   }
 
-  // 現在の問題集の進捗をSupabase上で全削除
+  async function bulkUpsertRecords(recordsToUpsert) {
+    if (!recordsToUpsert || recordsToUpsert.length === 0) return;
+    const { error } = await supabase
+      .from('progress')
+      .upsert(recordsToUpsert, { onConflict: 'book_id,problem_id' });
+    if (error) throw error;
+  }
+
   async function clearCurrentBookProgressDB() {
     try {
       const keysToDelete = [];
@@ -1079,9 +1074,10 @@
       if (error) throw error;
     } catch (err) {
       console.error("Supabase全消去エラー:", err);
-      showToast("データの消去に失敗しました");
+      showToast(`消去エラー: ${err.message || "データの消去に失敗しました"}`);
     }
   }
+
   function getProgress(problemId) {
     return progressMap.get(makeProgressKey(currentBookId, problemId));
   }
@@ -1185,7 +1181,7 @@
       div.style.opacity = "0";
       div.style.transition = "opacity 0.2s";
       setTimeout(() => div.remove(), 220);
-    }, 2400);
+    }, 3000);
   }
 
   function escapeHtml(str) {
@@ -1544,6 +1540,7 @@
       }
 
       const validIds = new Set(PROBLEMS_MASTER.map((p) => p.id));
+      const toUpsert = [];
       let importedCount = 0;
 
       for (let i = 1; i < rows.length; i++) {
@@ -1560,25 +1557,24 @@
           await saveProgressRecord(id, 0, "");
         } else {
           const key = makeProgressKey(currentBookId, id);
-          const rec = { key, bookId: currentBookId, problemId: id, rating, memo, updatedAt };
-          progressMap.set(key, rec);
-          if (db) {
-            await new Promise((res, rej) => {
-              const tx = db.transaction(STORE_NAME, "readwrite");
-              tx.objectStore(STORE_NAME).put(rec);
-              tx.oncomplete = () => res();
-              tx.onerror = () => rej(tx.error);
-            });
-          }
+          progressMap.set(key, { key, bookId: currentBookId, problemId: id, rating, memo, updatedAt });
+          toUpsert.push({
+            book_id: currentBookId,
+            problem_id: id,
+            rating,
+            memo,
+            updated_at: updatedAt
+          });
         }
         importedCount++;
       }
 
+      await bulkUpsertRecords(toUpsert);
       refreshUI();
-      showToast(`CSVから ${importedCount} 件のデータを読み込みました`);
+      showToast(`CSVから ${importedCount} 件のデータを同期しました`);
     } catch (err) {
       console.error(err);
-      showToast("CSVの読み込みに失敗しました");
+      showToast(`CSV読込エラー: ${err.message || "読み込みに失敗しました"}`);
     }
   }
 
@@ -1609,6 +1605,7 @@
       }
 
       const validIds = new Set(PROBLEMS_MASTER.map((p) => p.id));
+      const toUpsert = [];
       let count = 0;
 
       for (const item of list) {
@@ -1622,25 +1619,24 @@
           await saveProgressRecord(id, 0, "");
         } else {
           const key = makeProgressKey(currentBookId, id);
-          const rec = { key, bookId: currentBookId, problemId: id, rating, memo, updatedAt };
-          progressMap.set(key, rec);
-          if (db) {
-            await new Promise((res, rej) => {
-              const tx = db.transaction(STORE_NAME, "readwrite");
-              tx.objectStore(STORE_NAME).put(rec);
-              tx.oncomplete = () => res();
-              tx.onerror = () => rej(tx.error);
-            });
-          }
+          progressMap.set(key, { key, bookId: currentBookId, problemId: id, rating, memo, updatedAt });
+          toUpsert.push({
+            book_id: currentBookId,
+            problem_id: id,
+            rating,
+            memo,
+            updated_at: updatedAt
+          });
         }
         count++;
       }
 
+      await bulkUpsertRecords(toUpsert);
       refreshUI();
-      showToast(`JSONから ${count} 件の進捗データを復元しました`);
+      showToast(`JSONから ${count} 件の進捗データを同期しました`);
     } catch (err) {
       console.error(err);
-      showToast("JSONの復元に失敗しました");
+      showToast(`JSON復元エラー: ${err.message || "復元に失敗しました"}`);
     }
   }
 
@@ -1649,7 +1645,7 @@
       const text = await file.text();
       const parsed = JSON.parse(text);
       const normalized = normalizeBookJson(parsed, file.name);
-      await saveBookToDB(normalized);
+      booksCatalog.set(normalized.bookId, normalized);
       switchBook(normalized.bookId);
       showToast(`問題集「${normalized.bookTitle}」（${normalized.problems.length}問）を追加しました`);
     } catch (err) {
@@ -1818,13 +1814,7 @@
 
   async function init() {
     bindEvents();
-    try {
-      // IndexedDBの代わりにSupabaseから直接読み込む
-      await loadAllProgress();
-    } catch (err) {
-      console.error("初期化エラー:", err);
-      showToast("データの初期読込に失敗しました");
-    }
+    await loadAllProgress();
 
     for (const candidateFile of ["math1-v4.json", "math1.json"]) {
       try {
