@@ -1816,15 +1816,19 @@
     bindEvents();
     await loadAllProgress();
 
-    for (const candidateFile of ["math1.json", "mathA.json"]) {
+    const defaultBooks = [
+      { file: "math1.json", defaultId: DEFAULT_BOOK_ID },
+      { file: "mathA.json", defaultId: "aochart_mathA" }
+    ];
+
+    for (const item of defaultBooks) {
       try {
-        const res = await fetch(candidateFile);
+        const res = await fetch(item.file);
         if (res.ok) {
-          const defaultData = await res.json();
-          const normalized = normalizeBookJson(defaultData, candidateFile);
-          normalized.bookId = DEFAULT_BOOK_ID;
+          const data = await res.json();
+          const normalized = normalizeBookJson(data, item.file);
+          if (item.defaultId) normalized.bookId = item.defaultId;
           booksCatalog.set(normalized.bookId, normalized);
-          break;
         }
       } catch (err) {
         // 次の候補へ
